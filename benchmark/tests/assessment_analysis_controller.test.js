@@ -568,6 +568,7 @@ test('anomaly insights support collapsing, clean-state guard, progressive pagina
             sample_count: 36,
             estimated_cost_usd: 3.0,
             usage: { input_tokens: 200000, output_tokens: 100000 },
+            assessment_protocol_sha256: 'proto-hist-high',
             created_at: '2026-11-20T00:00:00Z',
             tasks: makeThreeRoundTasks(0.96, 3.0 / 36)
         },
@@ -587,6 +588,7 @@ test('anomaly insights support collapsing, clean-state guard, progressive pagina
             sample_count: 36,
             estimated_cost_usd: 3.0,
             usage: { input_tokens: 200000, output_tokens: 100000 },
+            assessment_protocol_sha256: 'proto-hist-med',
             created_at: '2026-11-20T00:00:00Z',
             tasks: makeThreeRoundTasks(0.95, 3.0 / 36)
         },
@@ -606,6 +608,7 @@ test('anomaly insights support collapsing, clean-state guard, progressive pagina
             sample_count: 36,
             estimated_cost_usd: 4.5,
             usage: { input_tokens: 300000, output_tokens: 150000 },
+            assessment_protocol_sha256: 'proto-hist-high',
             created_at: '2026-11-25T00:00:00Z',
             tasks: makeThreeRoundTasks(0.92, 4.5 / 36)
         },
@@ -625,6 +628,7 @@ test('anomaly insights support collapsing, clean-state guard, progressive pagina
             sample_count: 36,
             estimated_cost_usd: 4.5,
             usage: { input_tokens: 300000, output_tokens: 150000 },
+            assessment_protocol_sha256: 'proto-hist-med',
             created_at: '2026-11-25T00:00:00Z',
             tasks: makeThreeRoundTasks(0.91, 4.5 / 36)
         }

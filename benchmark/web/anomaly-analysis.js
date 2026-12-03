@@ -1,5 +1,5 @@
 import { thinkingLabel } from './data-picker.js';
-import { isUnpricedOnlyCostGap } from './assessment-chart-metric.js';
+import { isUnpricedOnlyCostGap, observationSampleAnomalies } from './assessment-chart-metric.js';
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
@@ -91,14 +91,14 @@ function isEligibleForAnalysis(record) {
  */
 function extractSampleUncertainty(raw, rounds) {
   if (!raw || typeof raw !== 'object' || !Number.isInteger(rounds) || rounds < 2) {
-    return { scoreSe: null, costRelSe: null, durationRelSe: null, hasNonCompletedSample: false };
+    return { scoreSe: null, costRelSe: null, durationRelSe: null, hasTaskSampleAnomaly: false };
   }
   const cached = sampleUncertaintyCache.get(raw);
   if (cached && cached.rounds === rounds) return cached.result;
 
   const tasks = Array.isArray(raw.tasks) ? raw.tasks : null;
   if (!tasks || !tasks.length) {
-    const empty = { scoreSe: null, costRelSe: null, durationRelSe: null, hasNonCompletedSample: false };
+    const empty = { scoreSe: null, costRelSe: null, durationRelSe: null, hasTaskSampleAnomaly: false };
     sampleUncertaintyCache.set(raw, { rounds, result: empty });
     return empty;
   }
@@ -112,7 +112,7 @@ function extractSampleUncertainty(raw, rounds) {
   let costVarSum = 0;
   let durMeanSum = 0;
   let durVarSum = 0;
-  let hasNonCompletedSample = false;
+  let hasTaskSampleAnomaly = false;
 
   for (const task of tasks) {
     const samples = Array.isArray(task?.samples) ? task.samples : null;
@@ -126,7 +126,13 @@ function extractSampleUncertainty(raw, rounds) {
     const cVals = [];
     const dVals = [];
     for (const sample of samples) {
-      if (sample?.status && sample.status !== 'completed') hasNonCompletedSample = true;
+      if (
+        (sample?.status && sample.status !== 'completed') ||
+        (typeof sample?.ended_after_submission === 'string' && sample.ended_after_submission.trim().length > 0) ||
+        sample?.outcome === 'no_submission'
+      ) {
+        hasTaskSampleAnomaly = true;
+      }
       const scRaw = sample?.status === 'timeout' && sample?.content_score === null ? 0 : sample?.content_score;
       if (finite(scRaw) && scRaw >= 0 && scRaw <= 1) scVals.push(scRaw * 100);
       else scoreValid = false;
@@ -157,7 +163,7 @@ function extractSampleUncertainty(raw, rounds) {
   const costRelSe = costValid && costMeanSum > 0 ? Math.sqrt(costVarSum / rounds) / costMeanSum : null;
   const durationRelSe = durValid && durMeanSum > 0 ? Math.sqrt(durVarSum / rounds) / durMeanSum : null;
 
-  const result = { scoreSe, costRelSe, durationRelSe, hasNonCompletedSample };
+  const result = { scoreSe, costRelSe, durationRelSe, hasTaskSampleAnomaly };
   sampleUncertaintyCache.set(raw, { rounds, result });
   return result;
 }
@@ -183,10 +189,21 @@ function extractMetrics(record) {
       : null;
   const elapsed = totalElapsedSeconds(raw);
   const duration = rounds !== null && elapsed !== null ? elapsed / rounds : null;
-  const hasTimeout = Boolean(record?.sampleAnomalies?.timedOut || record?.anomalies?.timedOut);
-  const hasNoSubmission = Boolean(record?.sampleAnomalies?.noSubmission || record?.anomalies?.noSubmission);
+  const recordedSampleAnom = record?.sampleAnomalies && typeof record.sampleAnomalies === 'object' ? record.sampleAnomalies : null;
+  const recordedAnom = record?.anomalies && typeof record.anomalies === 'object' ? record.anomalies : null;
+  const fallbackAnom = !recordedSampleAnom && !recordedAnom ? observationSampleAnomalies(raw) : null;
+  const hasAnomFlag = key => Boolean(recordedSampleAnom?.[key] || recordedAnom?.[key] || fallbackAnom?.[key]);
+  const hasSplitEnded = obj => Boolean(obj && ('endedAfterTimeout' in obj || 'endedAfterNonModel' in obj));
+  const hasTimeout = hasAnomFlag('timedOut') || hasAnomFlag('endedAfterTimeout');
+  const hasEndedAfterNonModel =
+    hasAnomFlag('endedAfterNonModel') ||
+    Boolean(
+      (recordedSampleAnom && !hasSplitEnded(recordedSampleAnom) && recordedSampleAnom.endedAfterSubmission) ||
+      (recordedAnom && !hasSplitEnded(recordedAnom) && recordedAnom.endedAfterSubmission)
+    );
+  const hasNoSubmission = hasAnomFlag('noSubmission');
   const uncertainty = extractSampleUncertainty(raw, rounds);
-  const hasSampleAnomaly = hasTimeout || hasNoSubmission || uncertainty.hasNonCompletedSample;
+  const hasSampleAnomaly = hasTimeout || hasEndedAfterNonModel || hasNoSubmission || uncertainty.hasTaskSampleAnomaly;
   return {
     rounds: rounds ?? 1,
     score,
@@ -229,6 +246,12 @@ function recordBankVersion(record) {
   return typeof value === 'string' && value.trim() ? value.trim() : '';
 }
 
+function recordProtocol(record) {
+  const raw = rawOf(record);
+  const value = record?.assessment_protocol_sha256 ?? raw?.assessment_protocol_sha256;
+  return typeof value === 'string' && value.trim() ? value.trim() : '';
+}
+
 function baselineSourceKey(record) {
   const raw = rawOf(record);
   const runId = record?.run_id ?? raw?.run_id ?? raw?.source_run_id;
@@ -244,6 +267,7 @@ function findComparableBaselines(entry, baselineEntries) {
       if (candidate.id === entry.id) return false;
       if (bankVersion && candidate.bankVersion && candidate.bankVersion !== bankVersion) return false;
       if (candidate.identity.modelKey !== entry.identity.modelKey) return false;
+      if (entry.protocol && candidate.protocol && candidate.protocol !== entry.protocol) return false;
       if (ownSourceKey && candidate.sourceKey && ownSourceKey === candidate.sourceKey) return false;
       return true;
     })
@@ -252,13 +276,14 @@ function findComparableBaselines(entry, baselineEntries) {
 
 function findEarlierHistory(entry, poolEntries) {
   const entryTs = recordTimestamp(entry.record);
-  if (!Number.isFinite(entryTs)) return [];
+  if (!Number.isFinite(entryTs) || !entry.protocol) return [];
   const bankVersion = entry.bankVersion;
   const ownSourceKey = entry.sourceKey;
   const matched = poolEntries
     .filter(candidate => {
       if (candidate.id === entry.id || candidate.source === 'baseline') return false;
       if (candidate.metrics.hasSampleAnomaly) return false;
+      if (candidate.protocol !== entry.protocol) return false;
       if (bankVersion && candidate.bankVersion && candidate.bankVersion !== bankVersion) return false;
       if (candidate.identity.entityKey !== entry.identity.entityKey) return false;
       if (candidate.identity.modelKey !== entry.identity.modelKey) return false;
@@ -376,11 +401,11 @@ function buildErrorModel(poolEntries) {
   const withinCostS1 = costS1Samples.length >= 3 ? clamp(median(costS1Samples), 0.04, 0.2) : DEFAULT_COST_S1;
   const withinDurS1 = durS1Samples.length >= 3 ? clamp(median(durS1Samples), 0.06, 0.3) : DEFAULT_DURATION_S1;
 
-  // Cross-run repeat pairs of the exact same entity+model (clean runs only) capture day-to-day drift.
+  // Cross-run repeat pairs of the exact same entity+model+protocol (clean runs only) capture day-to-day drift.
   const byEntityModel = new Map();
   for (const entry of uniqueEntries) {
-    if (entry.metrics.hasSampleAnomaly) continue;
-    const key = `${entry.bankVersion}::${entry.identity.entityKey}::${entry.identity.modelKey}`;
+    if (entry.metrics.hasSampleAnomaly || !entry.protocol) continue;
+    const key = `${entry.bankVersion}::${entry.identity.entityKey}::${entry.identity.modelKey}::${entry.protocol}`;
     let list = byEntityModel.get(key);
     if (!list) {
       list = [];
@@ -885,6 +910,7 @@ function wrapRecord(record) {
     id: record.id,
     source: record.source,
     bankVersion: recordBankVersion(record),
+    protocol: recordProtocol(record),
     sourceKey: baselineSourceKey(record),
     identity: recordIdentity(record),
     metrics: extractMetrics(record)

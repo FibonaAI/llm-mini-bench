@@ -23,6 +23,7 @@ function makeRecord({
     created_at = '2026-11-24T10:00:00Z',
     run_id = `run-${id}`,
     target_id = `target-${id}`,
+    assessment_protocol_sha256 = 'proto-default',
     exclusionReason = null,
     usageLowerBound = null,
     sampleAnomalies = null,
@@ -85,6 +86,7 @@ function makeRecord({
               }
             : {}),
         elapsed_seconds: durationPerRound === null ? null : durationPerRound * rounds,
+        ...(assessment_protocol_sha256 !== undefined ? { assessment_protocol_sha256 } : {}),
         ...(tasks ? { tasks } : {}),
         created_at
     };
@@ -910,5 +912,168 @@ describe('analyzeAnomalies', () => {
             })
         );
         expect(analyzeAnomalies(mixedRuns, { baselinePool: [...driftBases, ...mixedRuns] }).findings).toHaveLength(0);
+    });
+
+    test('requires matching execution protocol for history references and repeat-pair calibration', () => {
+        const makeUniformTasks = (score, costPerRound) =>
+            Array.from({ length: 12 }, (_, t) => ({
+                task_id: `t${t + 1}`,
+                samples: [1, 2, 3].map(round => ({
+                    round,
+                    status: 'completed',
+                    content_score: score / 100,
+                    estimated_cost_usd: (costPerRound / 12) * (round === 1 ? 0.98 : round === 3 ? 1.02 : 1),
+                    elapsed_seconds: 10
+                }))
+            }));
+
+        const olderCapped = makeRecord({
+            id: 'older-capped',
+            provider: 'hist-proto',
+            model: 'proto-model',
+            modelDisplayName: 'Proto Model',
+            score: 96,
+            costPerRound: 0.8,
+            assessment_protocol_sha256: 'proto-capped',
+            tasks: makeUniformTasks(96, 0.8),
+            created_at: '2026-11-20T10:00:00Z'
+        });
+        const olderUnknown = makeRecord({
+            id: 'older-unknown',
+            provider: 'hist-proto',
+            model: 'proto-model',
+            modelDisplayName: 'Proto Model',
+            score: 96,
+            costPerRound: 0.8,
+            assessment_protocol_sha256: null,
+            tasks: makeUniformTasks(96, 0.8),
+            created_at: '2026-11-22T10:00:00Z'
+        });
+        const newerUncapped = makeRecord({
+            id: 'newer-uncapped',
+            provider: 'hist-proto',
+            model: 'proto-model',
+            modelDisplayName: 'Proto Model',
+            score: 82,
+            costPerRound: 1.8,
+            assessment_protocol_sha256: 'proto-uncapped',
+            tasks: makeUniformTasks(82, 1.8),
+            created_at: '2026-11-28T10:00:00Z'
+        });
+
+        // Different or missing assessment_protocol_sha256 must never become history references or repeat pairs.
+        const incompatibleRes = analyzeAnomalies([newerUncapped], {
+            historyPool: [olderCapped, olderUnknown, newerUncapped]
+        });
+        expect(incompatibleRes.historyPairs).toBe(0);
+        expect(incompatibleRes.errorModel.repeatPairCount).toBe(0);
+        expect(incompatibleRes.findings).toHaveLength(0);
+
+        // A candidate with unknown protocol also cannot match earlier history.
+        const unknownCand = makeRecord({
+            id: 'unknown-cand',
+            provider: 'hist-proto',
+            model: 'proto-model',
+            modelDisplayName: 'Proto Model',
+            score: 70,
+            costPerRound: 2.0,
+            assessment_protocol_sha256: null,
+            tasks: makeUniformTasks(70, 2.0),
+            created_at: '2026-11-29T10:00:00Z'
+        });
+        const unknownCandRes = analyzeAnomalies([unknownCand], {
+            historyPool: [olderCapped, olderUnknown, unknownCand]
+        });
+        expect(unknownCandRes.historyPairs).toBe(0);
+        expect(unknownCandRes.findings).toHaveLength(0);
+
+        // Same protocol matches cleanly and excludes incompatible older runs.
+        const olderUncapped = makeRecord({
+            id: 'older-uncapped',
+            provider: 'hist-proto',
+            model: 'proto-model',
+            modelDisplayName: 'Proto Model',
+            score: 95,
+            costPerRound: 1.0,
+            assessment_protocol_sha256: 'proto-uncapped',
+            tasks: makeUniformTasks(95, 1.0),
+            created_at: '2026-11-24T10:00:00Z'
+        });
+        const compatibleRes = analyzeAnomalies([newerUncapped], {
+            historyPool: [olderCapped, olderUnknown, olderUncapped, newerUncapped]
+        });
+        expect(compatibleRes.historyPairs).toBe(1);
+        expect(compatibleRes.errorModel.repeatPairCount).toBe(1);
+        expect(compatibleRes.groups).toHaveLength(1);
+        expect(compatibleRes.groups[0].items[0].referenceIds).toEqual(['older-uncapped']);
+    });
+
+    test('excludes post-submission SampleTimeout runs from error calibration and history references', () => {
+        const makeTasks = (score, costPerRound, endedAfter = null) =>
+            Array.from({ length: 12 }, (_, t) => ({
+                task_id: `t${t + 1}`,
+                samples: [1, 2, 3].map(round => ({
+                    round,
+                    status: 'completed',
+                    content_score: score / 100,
+                    estimated_cost_usd: costPerRound / 12,
+                    elapsed_seconds: 10,
+                    ended_after_submission: t === 0 && round === 1 ? endedAfter : null
+                }))
+            }));
+
+        const postTimeoutViaSampleAnomalies = makeRecord({
+            id: 'hist-post-timeout-1',
+            provider: 'timeout-hist',
+            model: 'tm-model',
+            modelDisplayName: 'TM Model',
+            score: 96,
+            costPerRound: 1.0,
+            sampleAnomalies: {
+                timedOut: 0,
+                endedAfterTimeout: 1,
+                endedAfterNonModel: 0,
+                endedAfterSubmission: 1,
+                noSubmission: 0
+            },
+            tasks: makeTasks(96, 1.0, 'SampleTimeout'),
+            created_at: '2026-11-20T10:00:00Z'
+        });
+        const postTimeoutRawOnly = makeRecord({
+            id: 'hist-post-timeout-2',
+            provider: 'timeout-hist',
+            model: 'tm-model',
+            modelDisplayName: 'TM Model',
+            score: 95,
+            costPerRound: 1.0,
+            sampleAnomalies: null,
+            tasks: makeTasks(95, 1.0, 'SampleTimeout'),
+            created_at: '2026-11-22T10:00:00Z'
+        });
+        const latestClean = makeRecord({
+            id: 'latest-clean',
+            provider: 'timeout-hist',
+            model: 'tm-model',
+            modelDisplayName: 'TM Model',
+            score: 80,
+            costPerRound: 1.6,
+            sampleAnomalies: {
+                timedOut: 0,
+                endedAfterTimeout: 0,
+                endedAfterNonModel: 0,
+                endedAfterSubmission: 0,
+                noSubmission: 0
+            },
+            tasks: makeTasks(80, 1.6, null),
+            created_at: '2026-11-28T10:00:00Z'
+        });
+
+        const res = analyzeAnomalies([latestClean], {
+            historyPool: [postTimeoutViaSampleAnomalies, postTimeoutRawOnly, latestClean]
+        });
+        expect(res.historyPairs).toBe(0);
+        expect(res.errorModel.multiRoundCount).toBe(1);
+        expect(res.errorModel.repeatPairCount).toBe(0);
+        expect(res.findings).toHaveLength(0);
     });
 });
