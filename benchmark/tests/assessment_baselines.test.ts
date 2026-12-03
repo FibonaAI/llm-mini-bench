@@ -521,6 +521,45 @@ describe('assessment baseline validation', () => {
         const forgedLimits = build_assessment_baseline(base, 'target-1');
         forgedLimits.samples[0].retry_limits = { ...base.plan.limits, max_turns: 99 };
         expect(() => validate_assessment_baseline(forgedLimits)).toThrow('retry execution limits differ');
+
+        // Completed runs ineligible for baselines due to whole-sample or post-submission SampleTimeout
+        // preserve their verified assessment_protocol_sha256, while non-timeout failures and forged protocols stay null.
+        const cleanObs = assessment_observations([], [base])[0]!;
+        expect(cleanObs.baseline_eligible).toBe(true);
+        expect(cleanObs.assessment_protocol_sha256).toMatch(/^[0-9a-f]{64}$/);
+
+        const timedOutObs = assessment_observations([], [timedOutSample])[0]!;
+        expect(timedOutObs.status).toBe('completed');
+        expect(timedOutObs.baseline_eligible).toBe(false);
+        expect(timedOutObs.assessment_protocol_sha256).toBe(cleanObs.assessment_protocol_sha256);
+
+        const legacyTimeoutRun = structuredClone(base);
+        legacyTimeoutRun.status = 'failed';
+        legacyTimeoutRun.samples[1].status = 'api_failure';
+        legacyTimeoutRun.samples[1].ok = false;
+        legacyTimeoutRun.samples[1].runner_error = 'SampleTimeout';
+        legacyTimeoutRun.samples[1].grade = { content_score: 0, instruction_checks: { json_only: false }, outcome: 'timeout' };
+        const legacyTimeoutObs = assessment_observations([], [legacyTimeoutRun])[0]!;
+        expect(legacyTimeoutObs.status).toBe('completed');
+        expect(legacyTimeoutObs.baseline_eligible).toBe(false);
+        expect(legacyTimeoutObs.assessment_protocol_sha256).toBe(cleanObs.assessment_protocol_sha256);
+
+        const postTimeoutObs = assessment_observations([], [postTimeoutRun])[0]!;
+        expect(postTimeoutObs.status).toBe('completed');
+        expect(postTimeoutObs.baseline_eligible).toBe(false);
+        expect(postTimeoutObs.assessment_protocol_sha256).toBe(cleanObs.assessment_protocol_sha256);
+
+        const postApiFailObs = assessment_observations([], [postApiFailRun])[0]!;
+        expect(postApiFailObs.baseline_eligible).toBe(false);
+        expect(postApiFailObs.assessment_protocol_sha256).toBeNull();
+
+        const tamperedTimeout = structuredClone(timedOutSample);
+        tamperedTimeout.samples[1].assessment_protocol_sha256 = '0'.repeat(64);
+        expect(assessment_observations([], [tamperedTimeout])[0]!.assessment_protocol_sha256).toBeNull();
+
+        const mismatchedRetryTimeout = structuredClone(timedOutSample);
+        mismatchedRetryTimeout.samples[1].retry_limits = { ...base.plan.limits, max_turns: 99 };
+        expect(assessment_observations([], [mismatchedRetryTimeout])[0]!.assessment_protocol_sha256).toBeNull();
     });
     test('importer help is offline and default output is module-relative', () => {
         expect(importBaseline(['--help'])).toBe(0);

@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { assessment_task_snapshot, load_assessment_bank } from '../src/assessment_bank.ts';
+import { project_run_observations } from '../src/assessment_baselines.ts';
+import { capture_assessment_sources } from '../src/assessment_provenance.ts';
+import { assessment_sample_protocol, execution_protocol_hash } from '../src/run_protocol.ts';
 import { analyzeAnomalies, partition1D } from '../web/anomaly-analysis.js';
+import { assessmentChartMetric, observationSampleAnomalies } from '../web/assessment-chart-metric.js';
+import { observationPickerRecords } from '../web/data-adapter.js';
 
 function makeRecord({
     id,
@@ -1075,5 +1081,111 @@ describe('analyzeAnomalies', () => {
         expect(res.errorModel.multiRoundCount).toBe(1);
         expect(res.errorModel.repeatPairCount).toBe(0);
         expect(res.findings).toHaveLength(0);
+    });
+
+    test('compares a timed-out completed run against clean earlier history via real projection without polluting the reference pool', () => {
+        const bank = load_assessment_bank('2.0');
+        const cards = bank.tasks.map(assessment_task_snapshot);
+        const sources = capture_assessment_sources(bank).hashes;
+        const { tasks: _tasks, ...bankSnapshot } = bank;
+        const config = { max_output_tokens: null, max_turns: null, max_tool_calls: null, timeout: 600 };
+        const target = {
+            id: 'target-1',
+            provider_id: 'timeout-chan',
+            provider_evidence: 'gateway_catalog',
+            account_ref: 'gateway-default',
+            account_evidence: 'gateway_binding',
+            route_id: 'timeout-chan/model-x',
+            model: 'timeout-chan/model-x',
+            model_display_name: 'Model X',
+            thinking: 'high'
+        };
+        const buildRun = ({ id, created_at, score, timedOutAll = false }) => {
+            const samples = [];
+            for (let round = 1; round <= 3; round++) {
+                for (const card of cards) {
+                    const { execution_protocol, assessment_protocol_sha256 } = assessment_sample_protocol(card, 'high', config, true);
+                    samples.push({
+                        sample_id: `${id}-${card.id}-${round}`,
+                        run_id: id,
+                        target_id: target.id,
+                        route_id: target.route_id,
+                        account_ref: target.account_ref,
+                        task: card.id,
+                        round,
+                        model: target.model,
+                        thinking: target.thinking,
+                        status: timedOutAll ? 'timeout' : 'completed',
+                        ok: !timedOutAll,
+                        runner_error: timedOutAll ? 'SampleTimeout' : null,
+                        elapsed_seconds: timedOutAll ? 600 : 12,
+                        usage: { input_tokens: 1000, output_tokens: 500 },
+                        estimated_uncached_cost_usd: 0.05,
+                        execution_protocol,
+                        execution_protocol_sha256: execution_protocol_hash(execution_protocol),
+                        assessment_protocol_sha256,
+                        grade: timedOutAll
+                            ? { content_score: 0, instruction_checks: { submitted_via_tool: false }, outcome: 'timeout' }
+                            : { content_score: score, instruction_checks: { submitted_via_tool: true }, outcome: 'exact' }
+                    });
+                }
+            }
+            return {
+                id,
+                status: 'completed',
+                created_at,
+                plan: {
+                    bank_version: '2.0',
+                    bank_scope: 'whole',
+                    bank_snapshot: bankSnapshot,
+                    task_ids: bank.task_ids,
+                    task_snapshots: cards,
+                    source_sha256: sources,
+                    targets: [target],
+                    rounds: 3,
+                    limits: config
+                },
+                samples
+            };
+        };
+
+        const earlierCleanRun = buildRun({ id: 'run-clean-earlier', created_at: '2026-11-20T10:00:00Z', score: 0.9 });
+        const timedOutCandidateRun = buildRun({
+            id: 'run-timeout-latest',
+            created_at: '2026-11-25T10:00:00Z',
+            score: 0,
+            timedOutAll: true
+        });
+        const laterCleanRun = buildRun({ id: 'run-clean-later', created_at: '2026-11-28T10:00:00Z', score: 0.9 });
+
+        const projected = [
+            ...project_run_observations(earlierCleanRun),
+            ...project_run_observations(timedOutCandidateRun),
+            ...project_run_observations(laterCleanRun)
+        ];
+        expect(projected[0].baseline_eligible).toBe(true);
+        expect(projected[1].baseline_eligible).toBe(false);
+        expect(projected[1].assessment_protocol_sha256).toBe(projected[0].assessment_protocol_sha256);
+
+        const mapped = observationPickerRecords(projected).map(r => ({
+            ...r,
+            ...assessmentChartMetric(r.original, bank.task_ids, 'cost', '2.0'),
+            sampleAnomalies: observationSampleAnomalies(r.original)
+        }));
+        const [earlierRec, timedOutRec, laterRec] = mapped;
+
+        // Timed-out candidate compares against the clean earlier run and reports the drop from 90 to 0.
+        const candidateRes = analyzeAnomalies([timedOutRec], { historyPool: [earlierRec, timedOutRec] });
+        expect(candidateRes.historyPairs).toBe(1);
+        expect(candidateRes.errorModel.multiRoundCount).toBe(1);
+        expect(candidateRes.errorModel.repeatPairCount).toBe(0);
+        expect(candidateRes.groups).toHaveLength(1);
+        expect(candidateRes.groups[0].metrics.score).toBe(1);
+        expect(candidateRes.groups[0].items[0].referenceIds).toEqual([earlierRec.id]);
+
+        // Later clean run must never use the timed-out run as a historical reference.
+        const laterRes = analyzeAnomalies([laterRec], { historyPool: [timedOutRec, laterRec] });
+        expect(laterRes.historyPairs).toBe(0);
+        expect(laterRes.findings).toHaveLength(0);
     });
 });
