@@ -19,6 +19,7 @@ export interface AssessmentObservation extends Evidence {
             instruction_checks: Record<string, boolean>;
             outcome: string | null;
             elapsed_seconds: number | null;
+            estimated_cost_usd: number | null;
             ended_after_submission: string | null;
         }[];
     }[];
@@ -38,11 +39,11 @@ export const sent_no_request_attempt = (attempt: Evidence) =>
     (!Array.isArray(attempt.calls) &&
         !attempt.started_at &&
         ['interrupted', 'cancelled', 'budget_not_admitted', 'pending'].includes(String(attempt.status)));
-const isTimeoutSample = (sample: Evidence) =>
+export const isTimeoutSample = (sample: Evidence) =>
     sample.status === 'timeout' ||
     (object(sample.grade) && sample.grade.outcome === 'timeout') ||
     (sample.status === 'api_failure' && sample.runner_error === 'SampleTimeout');
-const endedAfterSubmissionReason = (sample: Evidence): string | null => {
+export const endedAfterSubmissionReason = (sample: Evidence): string | null => {
     if (sample.status !== 'completed') return null;
     const submission = object(sample.answer_submission) ? sample.answer_submission : null;
     return typeof submission?.ended_after_submission === 'string' && submission.ended_after_submission.trim()
@@ -109,7 +110,8 @@ export function project_assessment_observation(
     source: string,
     candidate: Pick<AssessmentBaseline, 'assessment_protocol_sha256'> | null,
     reason: string | null,
-    baseline?: AssessmentBaseline
+    baseline?: AssessmentBaseline,
+    verified_protocol_sha256: string | null = null
 ): AssessmentObservation {
     const plan = run.plan;
     const bank = plan.bank_snapshot ?? {};
@@ -128,6 +130,7 @@ export function project_assessment_observation(
                     typeof submission?.ended_after_submission === 'string' && submission.ended_after_submission.trim()
                         ? submission.ended_after_submission
                         : null;
+                const sampleAccounting = observation_usage_accounting([sample]);
                 return {
                     round: sample.round ?? null,
                     status: timeout ? 'timeout' : (sample.status ?? null),
@@ -136,6 +139,7 @@ export function project_assessment_observation(
                     instruction_checks: structuredClone(grade.instruction_checks ?? {}),
                     outcome: grade.outcome ?? (timeout ? 'timeout' : null),
                     elapsed_seconds: knownNumber(sample.elapsed_seconds) ? sample.elapsed_seconds : null,
+                    estimated_cost_usd: sampleAccounting.unknown_cost_attempts === 0 ? sampleAccounting.cost_known : null,
                     ended_after_submission
                 };
             })
@@ -195,7 +199,7 @@ export function project_assessment_observation(
         task_sha256: bank.task_sha256 ?? null,
         source_sha256: structuredClone(bank.source_sha256 ?? {}),
         implementation: Object.keys(bank.source_sha256 ?? {}).some(key => key.endsWith('.py')) ? 'python-historical' : 'typescript-bun',
-        assessment_protocol_sha256: candidate?.assessment_protocol_sha256 ?? null,
+        assessment_protocol_sha256: candidate?.assessment_protocol_sha256 ?? verified_protocol_sha256 ?? null,
         rounds: plan.rounds ?? null,
         status: projectedStatus,
         baseline_eligible: candidate !== null,

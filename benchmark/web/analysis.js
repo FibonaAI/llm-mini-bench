@@ -309,7 +309,8 @@ function filterInsightGroups(groups) {
     const items = group.items.filter(item => {
       if (metricFilter !== 'all' && item.metric !== metricFilter) return false;
       if (!query || groupMatchesQuery) return true;
-      const itemText = `${item.modelName || ''} ${item.thinkLabel || ''} ${item.refContext || ''}`.toLocaleLowerCase();
+      const itemText =
+        `${item.modelName || ''} ${item.thinkLabel || ''} ${item.refContext || ''} ${item.searchText || ''}`.toLocaleLowerCase();
       return itemText.includes(query);
     });
     if (!items.length) continue;
@@ -332,12 +333,12 @@ function isInsightGroupOpen(group, totalVisibleGroups) {
 function renderInsights(records) {
   const panel = element('analysis-insights');
   if (!panel) return;
-  const { findings, groups = [], comparableGroups, baselinePairs } = currentInsights(records);
+  const { findings, groups = [], comparableGroups, baselinePairs, historyPairs = 0 } = currentInsights(records);
   if (state.activeInsightId && !findInsightItem(records, state.activeInsightId)) {
     state.activeInsightId = null;
     state.activeInsightHighlight = null;
   }
-  if (!groups.length && comparableGroups === 0 && baselinePairs === 0) {
+  if (!groups.length && comparableGroups === 0 && baselinePairs === 0 && historyPairs === 0) {
     insightsCollapsible = false;
     panel.hidden = true;
     return;
@@ -361,6 +362,7 @@ function renderInsights(records) {
 
   const metaParts = [];
   if (baselinePairs > 0) metaParts.push(`基线配对 ${baselinePairs} 项`);
+  if (historyPairs > 0) metaParts.push(`历史对照 ${historyPairs} 项`);
   if (comparableGroups > 0) metaParts.push(`渠道/账号对照 ${comparableGroups} 组`);
   metaEl.textContent = metaParts.join(' · ');
 
@@ -490,7 +492,7 @@ function renderInsights(records) {
           const refTitle =
             Array.isArray(item.comparisons) && item.comparisons.length > 1
               ? item.comparisons.map(c => `对照 ${c.refContext}：${c.valueText} vs ${c.refText}（${c.deltaText}）`).join('；')
-              : `对照 ${item.refContext}`;
+              : item.detailLabel || `对照 ${item.refContext}`;
           return `<button class="insight-row${active ? ' is-active' : ''}" type="button" data-insight-record="${escapeHtml(item.primaryRecordId)}" data-insight-item="${escapeHtml(item.id)}" aria-pressed="${active ? 'true' : 'false'}"><span class="insight-badge is-${escapeHtml(item.metric)}">${metricLabel(item.metric)}</span><span class="insight-model"><span class="insight-model-name">${escapeHtml(item.modelName)}</span><span class="insight-model-think"> · ${escapeHtml(item.thinkLabel)}</span></span><span class="insight-compare"><strong class="insight-val">${escapeHtml(item.valueText)}</strong><span class="insight-vs"> vs </span><span class="insight-ref-val">${escapeHtml(item.refText)}</span><span class="insight-delta is-${escapeHtml(item.metric)}">${escapeHtml(item.deltaText)}</span></span><span class="insight-ref-ctx" title="${escapeHtml(refTitle)}">对照 ${escapeHtml(refLabel)}</span><span class="insight-locate">${active ? '已定位 ×' : '定位 →'}</span></button>`;
         })
         .join('');

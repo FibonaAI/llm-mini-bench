@@ -9,7 +9,12 @@ import {
     type AssessmentSourceContext
 } from './assessment_provenance.ts';
 import { PRODUCTION_BANK_VERSION, is_released_bank_version } from './production_bank.ts';
-import { project_assessment_observation, type AssessmentObservation } from './assessment_observations.ts';
+import {
+    endedAfterSubmissionReason,
+    isTimeoutSample,
+    project_assessment_observation,
+    type AssessmentObservation
+} from './assessment_observations.ts';
 import type { BenchRouteMetadata } from './bench_routes.ts';
 
 /** Only complete, per-question baseline snapshots use this schema. */
@@ -423,6 +428,93 @@ export function load_assessment_baselines(paths: Iterable<string>, context = cre
     return result;
 }
 
+/**
+ * Verify execution-protocol compatibility for completed runs that are ineligible for baselines
+ * (for example, whole-sample or post-submission SampleTimeout), without relaxing baseline checks
+ * or allowing incomplete, tampered, or limit-mismatched runs to claim a verified protocol hash.
+ */
+function deriveVerifiedRunProtocolHash(run: BaselineRun, target_id: string, context: AssessmentSourceContext): string | null {
+    if (run.status !== 'completed' && run.status !== 'failed') return null;
+    try {
+        const plan = run.plan;
+        if (!object(plan) || !is_released_bank_version(plan.bank_version) || plan.bank_scope !== 'whole') return null;
+        if (typeof run.id !== 'string' || !run.id) return null;
+        const samples = (run.samples ?? []).filter(sample => sample.target_id === target_id);
+        if (!samples.length) return null;
+        for (const sample of samples) {
+            const ended = endedAfterSubmissionReason(sample);
+            if (ended !== null && ended !== 'SampleTimeout') return null;
+            if (sample.status !== 'completed' && !isTimeoutSample(sample)) return null;
+        }
+        const bank = context.bank_for_version ? context.bank_for_version(plan.bank_version) : context.production_bank();
+        if (plan.bank_version !== bank.version) return null;
+        const ids = bank.task_ids;
+        if (ids.length !== 12 || !same(plan.task_ids, ids)) return null;
+        for (const key of ['version', 'task_ids', 'task_sha256', 'source_sha256'] as const) {
+            if (!same(plan.bank_snapshot[key], bank[key])) return null;
+        }
+        if (bank.version !== '1.0' || plan.bank_snapshot.extension_sha256 !== undefined) {
+            if (!same(plan.bank_snapshot.extension_sha256, bank.extension_sha256)) return null;
+        }
+        const getCards = context.cards_for_version ? () => context.cards_for_version!(plan.bank_version) : context.production_cards;
+        const cards = getCards();
+        if (!canonicalCardsCache.has(cards)) canonicalCardsCache.set(cards, canonicalStorageJson(cards));
+        if (!same(plan.task_snapshots, cards)) return null;
+        const rounds = plan.rounds;
+        if (!Number.isInteger(rounds) || rounds < 1 || rounds > 3 || samples.length !== 12 * rounds) return null;
+        const targets = (plan.targets ?? []).filter(target => target.id === target_id);
+        if (targets.length !== 1) return null;
+        const target = targets[0]!;
+        if (!(['id', 'model', 'thinking', 'route_id'] as const).every(key => typeof target[key] === 'string' && target[key].trim())) {
+            return null;
+        }
+        const config = validateProtocolLimits(plan.limits);
+        if (run.retry_batches !== undefined) {
+            if (!Array.isArray(run.retry_batches)) return null;
+            for (const batch of run.retry_batches) {
+                if (!object(batch) || batch.policy !== undefined) return null;
+                if (batch.limits !== undefined && !same(validateProtocolLimits(batch.limits), config)) return null;
+            }
+        }
+        const firstSample = samples[0];
+        const streaming = firstSample?.execution_protocol?.requests?.[firstSample.task]?.stream === true;
+        const protocols: Record<string, ExecutionProtocol> = {},
+            protocolHashes: Record<string, string> = {};
+        for (const card of cards) {
+            const identity = assessment_sample_protocol(card, target.thinking, config, streaming);
+            protocols[card.id] = identity.execution_protocol;
+            protocolHashes[card.id] = identity.assessment_protocol_sha256;
+        }
+        const seen = new Set<string>(),
+            sampleIds = new Set<string>();
+        for (const sample of samples) {
+            const taskId = sample.task,
+                round = sample.round;
+            if (!ids.includes(taskId) || !Number.isInteger(round) || round < 1 || round > rounds) return null;
+            const pair = JSON.stringify([taskId, round]);
+            if (seen.has(pair)) return null;
+            seen.add(pair);
+            if (typeof sample.sample_id !== 'string' || !sample.sample_id || sampleIds.has(sample.sample_id)) return null;
+            sampleIds.add(sample.sample_id);
+            if (sample.model !== target.model || sample.thinking !== target.thinking) return null;
+            for (const key of ['run_id', 'route_id', 'account_ref']) {
+                if ((sample[key] ?? null) !== (key === 'run_id' ? run.id : (target[key] ?? null))) return null;
+            }
+            if (sample.retry_limits !== undefined && !same(validateProtocolLimits(sample.retry_limits), config)) return null;
+            if (
+                !same(sample.execution_protocol, protocols[taskId]) ||
+                sample.execution_protocol_sha256 !== execution_protocol_hash(sample.execution_protocol) ||
+                sample.assessment_protocol_sha256 !== protocolHashes[taskId]
+            ) {
+                return null;
+            }
+        }
+        return storageHash(protocolHashes);
+    } catch {
+        return null;
+    }
+}
+
 /** Project one run's target observations with baseline eligibility evaluated against the caller's source context. */
 export function project_run_observations(value: unknown, context = create_assessment_source_context()): AssessmentObservation[] {
     if (!object(value) || !object(value.plan)) return [];
@@ -430,13 +522,16 @@ export function project_run_observations(value: unknown, context = create_assess
     const result: AssessmentObservation[] = [];
     for (const target of run.plan.targets ?? []) {
         let candidate: Pick<AssessmentBaseline, 'assessment_protocol_sha256'> | null = null,
-            reason: string | null = null;
+            reason: string | null = null,
+            verifiedProtocolHash: string | null = null;
         try {
             candidate = validateBaselineEvidenceWithContext(run, target.id, context);
+            verifiedProtocolHash = candidate.assessment_protocol_sha256;
         } catch (error) {
             reason = String((error as Error).message);
+            verifiedProtocolHash = deriveVerifiedRunProtocolHash(run, target.id, context);
         }
-        result.push(project_assessment_observation(run, target, 'run', candidate, reason));
+        result.push(project_assessment_observation(run, target, 'run', candidate, reason, undefined, verifiedProtocolHash));
     }
     return result;
 }

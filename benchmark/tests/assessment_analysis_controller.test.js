@@ -538,6 +538,122 @@ test('anomaly insights support collapsing, clean-state guard, progressive pagina
     expect(element('analysis-insights-list').innerHTML).toContain('能力偏低');
     expect(element('analysis-insights-list').innerHTML).toContain('成本偏高');
     expect(element('analysis-insights-toolbar').hidden).toBe(true);
+
+    // Earlier history serves as reference when no baseline exists, and drift rows remain searchable by model name
+    const makeThreeRoundTasks = (score, costPerSample) =>
+        taskIds.map(task_id => ({
+            task_id,
+            samples: [1, 2, 3].map(round => ({
+                round,
+                status: 'completed',
+                content_score: score,
+                estimated_cost_usd: costPerSample,
+                elapsed_seconds: 10
+            }))
+        }));
+    observations = [
+        {
+            id: 'hist-1',
+            run_id: 'r-hist-1',
+            target_id: 't1',
+            provider_id: 'hist-ch',
+            model: 'hist-m1',
+            model_display_name: 'HistModel A',
+            thinking: 'high',
+            source: 'run',
+            bank_version: '1.0',
+            bank_scope: 'whole',
+            status: 'completed',
+            rounds: 3,
+            sample_count: 36,
+            estimated_cost_usd: 3.0,
+            usage: { input_tokens: 200000, output_tokens: 100000 },
+            assessment_protocol_sha256: 'proto-hist-high',
+            created_at: '2026-11-20T00:00:00Z',
+            tasks: makeThreeRoundTasks(0.96, 3.0 / 36)
+        },
+        {
+            id: 'hist-2',
+            run_id: 'r-hist-2',
+            target_id: 't1',
+            provider_id: 'hist-ch',
+            model: 'hist-m2',
+            model_display_name: 'HistModel B',
+            thinking: 'medium',
+            source: 'run',
+            bank_version: '1.0',
+            bank_scope: 'whole',
+            status: 'completed',
+            rounds: 3,
+            sample_count: 36,
+            estimated_cost_usd: 3.0,
+            usage: { input_tokens: 200000, output_tokens: 100000 },
+            assessment_protocol_sha256: 'proto-hist-med',
+            created_at: '2026-11-20T00:00:00Z',
+            tasks: makeThreeRoundTasks(0.95, 3.0 / 36)
+        },
+        {
+            id: 'latest-1',
+            run_id: 'r-latest-1',
+            target_id: 't1',
+            provider_id: 'hist-ch',
+            model: 'hist-m1',
+            model_display_name: 'HistModel A',
+            thinking: 'high',
+            source: 'run',
+            bank_version: '1.0',
+            bank_scope: 'whole',
+            status: 'completed',
+            rounds: 3,
+            sample_count: 36,
+            estimated_cost_usd: 4.5,
+            usage: { input_tokens: 300000, output_tokens: 150000 },
+            assessment_protocol_sha256: 'proto-hist-high',
+            created_at: '2026-11-25T00:00:00Z',
+            tasks: makeThreeRoundTasks(0.92, 4.5 / 36)
+        },
+        {
+            id: 'latest-2',
+            run_id: 'r-latest-2',
+            target_id: 't1',
+            provider_id: 'hist-ch',
+            model: 'hist-m2',
+            model_display_name: 'HistModel B',
+            thinking: 'medium',
+            source: 'run',
+            bank_version: '1.0',
+            bank_scope: 'whole',
+            status: 'completed',
+            rounds: 3,
+            sample_count: 36,
+            estimated_cost_usd: 4.5,
+            usage: { input_tokens: 300000, output_tokens: 150000 },
+            assessment_protocol_sha256: 'proto-hist-med',
+            created_at: '2026-11-25T00:00:00Z',
+            tasks: makeThreeRoundTasks(0.91, 4.5 / 36)
+        }
+    ];
+    await app.emit('mini-bench:refresh');
+    expect(element('analysis-insights-meta').textContent).toContain('历史对照 2 项');
+    expect(element('analysis-insights-list').innerHTML).toContain('对照 历史');
+    expect(element('analysis-insights-list').innerHTML).toContain('误差带');
+    expect(element('analysis-insights-list').innerHTML).toContain('2 项配置一致偏低');
+
+    element('analysis-insights-search').value = 'HistModel A';
+    element('analysis-insights-search').emit('input');
+    expect(element('analysis-insights-list').innerHTML).toContain('2 项配置一致偏低');
+    element('analysis-insights-search').value = '';
+    element('analysis-insights-search').emit('input');
+
+    // Clean history-only comparisons keep the panel visible with clean-state guard
+    observations[2].estimated_cost_usd = 3.05;
+    observations[2].tasks = makeThreeRoundTasks(0.96, 3.05 / 36);
+    observations[3].estimated_cost_usd = 3.05;
+    observations[3].tasks = makeThreeRoundTasks(0.95, 3.05 / 36);
+    await app.emit('mini-bench:refresh');
+    expect(element('analysis-insights').hidden).toBe(false);
+    expect(element('analysis-insights-count').textContent).toBe('未发现显著异常');
+    expect(element('analysis-insights-meta').textContent).toContain('历史对照 2 项');
 });
 
 test('analysis controller promotes and demotes baselines while preserving selection and notifying tasks', async () => {
