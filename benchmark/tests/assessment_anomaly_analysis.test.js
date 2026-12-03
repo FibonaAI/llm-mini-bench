@@ -5,6 +5,7 @@ function makeRecord({
     id,
     source = 'run',
     bank_version = '2.0',
+    status = 'completed',
     provider = 'chan-a',
     account = 'gateway-default',
     accountEvidence = 'gateway_binding',
@@ -13,19 +14,33 @@ function makeRecord({
     think = 'high',
     score = 90,
     costPerRound = 0.1,
+    costLowerBoundPerRound = null,
+    tokensPerRound = null,
+    tokensLowerBoundPerRound = null,
+    unpriced = false,
     durationPerRound = 30,
     rounds = 3,
     created_at = '2026-11-24T10:00:00Z',
     run_id = `run-${id}`,
     target_id = `target-${id}`,
     exclusionReason = null,
-    sampleAnomalies = null
+    usageLowerBound = null,
+    sampleAnomalies = null,
+    tasks = null
 } = {}) {
     const isGateway = accountEvidence === 'gateway_binding';
+    const hasAccounting = costLowerBoundPerRound !== null || tokensLowerBoundPerRound !== null || unpriced;
+    const unknownUsageAttempts = tokensLowerBoundPerRound !== null ? 1 : 0;
+    const unknownCostAttempts = unpriced
+        ? unknownUsageAttempts + 1
+        : costLowerBoundPerRound !== null
+          ? Math.max(1, unknownUsageAttempts)
+          : 0;
     const original = {
         id,
         source,
         bank_version,
+        status,
         run_id,
         target_id,
         provider_id: provider,
@@ -35,9 +50,42 @@ function makeRecord({
         model_display_name: modelDisplayName,
         thinking: think,
         rounds,
-        score: score / 100,
+        score: score === null ? null : score / 100,
         estimated_cost_usd: costPerRound === null ? null : costPerRound * rounds,
+        ...(tokensPerRound !== null
+            ? {
+                  usage: {
+                      input_tokens: Math.round(tokensPerRound * rounds * 0.7),
+                      output_tokens: Math.round(tokensPerRound * rounds * 0.3)
+                  }
+              }
+            : {}),
+        ...(hasAccounting
+            ? {
+                  usage_accounting: {
+                      estimated_cost_usd_lower_bound: unpriced
+                          ? 0
+                          : costLowerBoundPerRound !== null
+                            ? costLowerBoundPerRound * rounds
+                            : costPerRound !== null
+                              ? costPerRound * rounds
+                              : 0,
+                      ...(tokensLowerBoundPerRound !== null
+                          ? {
+                                usage_lower_bound: {
+                                    input_tokens: Math.round(tokensLowerBoundPerRound * rounds * 0.7),
+                                    output_tokens: Math.round(tokensLowerBoundPerRound * rounds * 0.3)
+                                }
+                            }
+                          : {}),
+                      unknown_usage_attempts: unknownUsageAttempts,
+                      unknown_cost_attempts: unknownCostAttempts,
+                      attempts: 36 + Math.max(unknownUsageAttempts, unknownCostAttempts)
+                  }
+              }
+            : {}),
         elapsed_seconds: durationPerRound === null ? null : durationPerRound * rounds,
+        ...(tasks ? { tasks } : {}),
         created_at
     };
     return {
@@ -56,6 +104,7 @@ function makeRecord({
         score,
         cost: costPerRound,
         exclusionReason,
+        usageLowerBound,
         sampleAnomalies,
         created_at,
         original
@@ -418,5 +467,448 @@ describe('analyzeAnomalies', () => {
         expect(accGroup.items[0].comparisons).toHaveLength(2);
         expect(accGroup.items[0].comparisons.map(c => c.refContext)).toEqual(['基线', '同渠道 4 账号']);
         expect(accGroup.items[0].referenceIds).toEqual(expect.arrayContaining(['base-1', 'peer-1', 'peer-2', 'peer-3', 'peer-4']));
+    });
+
+    test('detects cost inflation from known lower bounds with explicit ≥ annotation while never using lower bounds as references', () => {
+        const baseline = makeRecord({
+            id: 'base-neon-m',
+            source: 'baseline',
+            provider: 'agy-cli',
+            model: 'agy-cli/gemini-4-neon',
+            modelDisplayName: 'Gemini 4 Neon',
+            think: 'medium',
+            score: 97.22,
+            costPerRound: 2.2139
+        });
+        const incompleteRun = makeRecord({
+            id: 'run-neon-m',
+            provider: 'agy-cli',
+            model: 'agy-cli/gemini-4-neon',
+            modelDisplayName: 'Gemini 4 Neon',
+            think: 'medium',
+            score: 94.44,
+            costPerRound: null,
+            costLowerBoundPerRound: 3.2912,
+            exclusionReason: '累计估算费用不完整：1 次请求尝试未返回用量（多为超时或上游错误）'
+        });
+
+        const res = analyzeAnomalies([baseline, incompleteRun], { baselinePool: [baseline, incompleteRun] });
+        expect(res.baselinePairs).toBe(1);
+        const costItem = res.groups[0].items.find(i => i.metric === 'cost');
+        expect(costItem).toBeDefined();
+        expect(costItem.severity).toBe('high');
+        expect(costItem.valueText).toBe('≥$3.29');
+        expect(costItem.deltaText).toBe('≥+49%');
+        expect(costItem.refContext).toContain('用量下限');
+        expect(costItem.detailLabel).toContain('用量不完整');
+        expect(costItem.detailLabel).toContain('误差带');
+
+        // A baseline or peer with only lower-bound cost must never flag a complete run as inflated
+        const incompleteBaseline = makeRecord({
+            id: 'base-incomplete',
+            source: 'baseline',
+            provider: 'official',
+            model: 'm-lb-ref',
+            modelDisplayName: 'Model LB Ref',
+            think: 'high',
+            score: 95,
+            costPerRound: null,
+            costLowerBoundPerRound: 1.0
+        });
+        const normalRun = makeRecord({
+            id: 'run-normal',
+            provider: 'chan-x',
+            model: 'm-lb-ref',
+            modelDisplayName: 'Model LB Ref',
+            think: 'high',
+            score: 95,
+            costPerRound: 2.0
+        });
+        const noFalsePos = analyzeAnomalies([normalRun], { baselinePool: [incompleteBaseline, normalRun] });
+        expect(noFalsePos.findings).toHaveLength(0);
+
+        const lbPeer = makeRecord({
+            id: 'peer-lb',
+            provider: 'chan-lb',
+            model: 'm-lb-peer',
+            modelDisplayName: 'Model LB Peer',
+            think: 'high',
+            score: 95,
+            costPerRound: null,
+            costLowerBoundPerRound: 1.0
+        });
+        const completePeer = makeRecord({
+            id: 'peer-full',
+            provider: 'chan-full',
+            model: 'm-lb-peer',
+            modelDisplayName: 'Model LB Peer',
+            think: 'high',
+            score: 95,
+            costPerRound: 3.0
+        });
+        expect(analyzeAnomalies([lbPeer, completePeer]).findings).toHaveLength(0);
+    });
+
+    test('analyzes completed unpriced runs on score while excluding failed runs', () => {
+        const baseline = makeRecord({
+            id: 'base-unpriced',
+            source: 'baseline',
+            provider: 'official',
+            model: 'free-model',
+            modelDisplayName: 'Free Model',
+            think: 'high',
+            score: 92,
+            costPerRound: null,
+            unpriced: true,
+            exclusionReason: '累计估算费用未知：目录未提供单价'
+        });
+        const unpricedRun = makeRecord({
+            id: 'run-unpriced',
+            provider: 'proxy-free',
+            model: 'free-model',
+            modelDisplayName: 'Free Model',
+            think: 'high',
+            score: 80,
+            costPerRound: null,
+            unpriced: true,
+            exclusionReason: '累计估算费用未知：目录未提供单价'
+        });
+        const failedRun = makeRecord({
+            id: 'run-failed',
+            status: 'failed',
+            provider: 'proxy-failed',
+            model: 'free-model',
+            modelDisplayName: 'Free Model',
+            think: 'high',
+            score: 40,
+            costPerRound: null,
+            costLowerBoundPerRound: 5,
+            exclusionReason: '存在未完成或失败样本'
+        });
+
+        const res = analyzeAnomalies([unpricedRun, failedRun], { baselinePool: [baseline, unpricedRun, failedRun] });
+        expect(res.baselinePairs).toBe(1);
+        expect(res.groups).toHaveLength(1);
+        expect(res.groups[0].providerLabel).toBe('proxy-free');
+        expect(res.groups[0].metrics).toEqual({ score: 1, cost: 0, duration: 0 });
+    });
+
+    test('calibrates error ranges from multi-round history to catch real shifts while suppressing noisy-band false positives', () => {
+        const makeTasksFromTaskScores = (perTaskScores, perTaskCosts) =>
+            perTaskScores.map((roundScores, taskIdx) => ({
+                task_id: `T${taskIdx + 1}`,
+                samples: roundScores.map((content_score, rIdx) => ({
+                    round: rIdx + 1,
+                    status: 'completed',
+                    content_score,
+                    estimated_cost_usd: perTaskCosts[taskIdx][rIdx],
+                    elapsed_seconds: 100
+                }))
+            }));
+        const stableCosts = costPerRound =>
+            Array.from({ length: 12 }, () => {
+                const c = costPerRound / 12;
+                return [c * 0.96, c, c * 1.04];
+            });
+
+        // History pool: 6 multi-round clean runs calibrating realistic ~4-point mid-band SE and ~5% cost relSE
+        const historyNoiseRuns = Array.from({ length: 6 }, (_, idx) => {
+            const perTask = Array.from({ length: 12 }, (__, t) => (t < 6 ? [1, 1, 1] : t < 10 ? [1, 0, 1] : [0, 0, 0]));
+            return makeRecord({
+                id: `hist-cal-${idx}`,
+                provider: 'cal-provider',
+                model: `cal-m-${idx}`,
+                modelDisplayName: `Cal ${idx}`,
+                score: ((6 * 3 + 4 * 2) / 36) * 100,
+                costPerRound: 1.0,
+                tasks: makeTasksFromTaskScores(perTask, stableCosts(1.0)),
+                created_at: `2026-11-2${idx}T10:00:00Z`
+            });
+        });
+
+        // 1) High-stability ceiling baseline (100.0, 0 within-run SE) vs -5.56 drop & +28% cost => both flagged
+        const perfectTasks = Array.from({ length: 12 }, () => [1, 1, 1]);
+        const neonDropTasks = Array.from({ length: 12 }, (_, t) => (t === 0 ? [1, 0, 0] : [1, 1, 1]));
+        const bNeonH = makeRecord({
+            id: 'b-nh',
+            source: 'baseline',
+            provider: 'agy-cli',
+            model: 'agy-cli/gemini-4-neon',
+            modelDisplayName: 'Gemini 4 Neon',
+            think: 'high',
+            score: 100,
+            costPerRound: 3.5316,
+            tasks: makeTasksFromTaskScores(perfectTasks, stableCosts(3.5316)),
+            created_at: '2026-11-27T11:16:00Z'
+        });
+        const rNeonH = makeRecord({
+            id: 'r-nh',
+            provider: 'agy-cli',
+            model: 'agy-cli/gemini-4-neon',
+            modelDisplayName: 'Gemini 4 Neon',
+            think: 'high',
+            score: 94.44,
+            costPerRound: 4.5083,
+            tasks: makeTasksFromTaskScores(neonDropTasks, stableCosts(4.5083)),
+            created_at: '2026-12-02T08:50:00Z'
+        });
+
+        // 2) Noisy mid-band baseline (75.0, high per-task 0/1 variance) vs -6.0 drop & +5% cost => stays clean
+        const noisyTasksBase = Array.from({ length: 12 }, (_, t) => (t < 6 ? [1, 0, 1] : t < 11 ? [1, 1, 0] : [1, 1, 1]));
+        const noisyTasksRun = Array.from({ length: 12 }, (_, t) => (t < 7 ? [1, 0, 1] : t < 11 ? [1, 0, 1] : [1, 1, 0]));
+        const bNoisy = makeRecord({
+            id: 'b-noisy',
+            source: 'baseline',
+            provider: 'official',
+            model: 'noisy-model',
+            modelDisplayName: 'Noisy Model',
+            think: 'medium',
+            score: 75,
+            costPerRound: 0.6,
+            tasks: makeTasksFromTaskScores(noisyTasksBase, stableCosts(0.6)),
+            created_at: '2026-11-27T11:16:00Z'
+        });
+        const rNoisy = makeRecord({
+            id: 'r-noisy',
+            provider: 'steady-ch',
+            model: 'noisy-model',
+            modelDisplayName: 'Noisy Model',
+            think: 'medium',
+            score: 69,
+            costPerRound: 0.63,
+            tasks: makeTasksFromTaskScores(noisyTasksRun, stableCosts(0.63)),
+            created_at: '2026-12-02T08:50:00Z'
+        });
+
+        // 3) Candidate with erratic degradation (large own variance) must still be caught under H0 variance cap
+        const bStable = makeRecord({
+            id: 'b-stable',
+            source: 'baseline',
+            provider: 'official',
+            model: 'stable-model',
+            modelDisplayName: 'Stable Model',
+            think: 'high',
+            score: 91.67,
+            costPerRound: 1.0,
+            tasks: makeTasksFromTaskScores(
+                Array.from({ length: 12 }, (_, t) => (t === 0 ? [0, 0, 0] : [1, 1, 1])),
+                stableCosts(1.0)
+            ),
+            created_at: '2026-11-27T11:16:00Z'
+        });
+        const rErraticDrop = makeRecord({
+            id: 'r-erratic',
+            provider: 'degraded-ch',
+            model: 'stable-model',
+            modelDisplayName: 'Stable Model',
+            think: 'high',
+            score: 78.83,
+            costPerRound: 1.02,
+            tasks: makeTasksFromTaskScores(
+                Array.from({ length: 12 }, (_, t) => (t < 5 ? [1, 0, 1] : [1, 1, 1])),
+                stableCosts(1.02)
+            ),
+            created_at: '2026-12-02T08:50:00Z'
+        });
+
+        const pool = [...historyNoiseRuns, bNeonH, rNeonH, bNoisy, rNoisy, bStable, rErraticDrop];
+        const res = analyzeAnomalies([rNeonH, rNoisy, rErraticDrop], { historyPool: pool });
+
+        expect(res.errorModel).not.toBeNull();
+        expect(res.errorModel.multiRoundCount).toBeGreaterThanOrEqual(6);
+
+        const agyGroup = res.groups.find(g => g.providerLabel === 'agy-cli');
+        expect(agyGroup).toBeDefined();
+        expect(agyGroup.metrics).toEqual({ score: 1, cost: 1, duration: 0 });
+        expect(agyGroup.items.find(i => i.metric === 'score').detailLabel).toContain('误差带');
+        expect(agyGroup.items.find(i => i.metric === 'cost').detailLabel).toContain('σ');
+
+        expect(res.groups.find(g => g.providerLabel === 'steady-ch')).toBeUndefined();
+
+        const degGroup = res.groups.find(g => g.providerLabel === 'degraded-ch');
+        expect(degGroup).toBeDefined();
+        expect(degGroup.metrics.score).toBe(1);
+    });
+
+    test('uses earlier history as reference when no baseline exists and aggregates consistent multi-config drift', () => {
+        const makeUniformTasks = (score, costPerRound) =>
+            Array.from({ length: 12 }, (_, t) => ({
+                task_id: `T${t + 1}`,
+                samples: [1, 2, 3].map(round => ({
+                    round,
+                    status: 'completed',
+                    content_score: score / 100,
+                    estimated_cost_usd: (costPerRound / 12) * (round === 1 ? 0.97 : round === 3 ? 1.03 : 1),
+                    elapsed_seconds: 60
+                }))
+            }));
+
+        // 3 earlier clean runs for model-a (no official baseline) -> latest drops -9 pts & +35% cost
+        const histA = [
+            makeRecord({
+                id: 'ha-1',
+                provider: 'hist-chan',
+                model: 'model-a',
+                modelDisplayName: 'Model A',
+                score: 94,
+                costPerRound: 1.0,
+                tasks: makeUniformTasks(94, 1.0),
+                created_at: '2026-11-20T10:00:00Z'
+            }),
+            makeRecord({
+                id: 'ha-2',
+                provider: 'hist-chan',
+                model: 'model-a',
+                modelDisplayName: 'Model A',
+                score: 95,
+                costPerRound: 1.02,
+                tasks: makeUniformTasks(95, 1.02),
+                created_at: '2026-11-22T10:00:00Z'
+            }),
+            makeRecord({
+                id: 'ha-3',
+                provider: 'hist-chan',
+                model: 'model-a',
+                modelDisplayName: 'Model A',
+                score: 94.5,
+                costPerRound: 0.99,
+                tasks: makeUniformTasks(94.5, 0.99),
+                created_at: '2026-11-24T10:00:00Z'
+            })
+        ];
+        const latestA = makeRecord({
+            id: 'la-1',
+            provider: 'hist-chan',
+            model: 'model-a',
+            modelDisplayName: 'Model A',
+            score: 85.5,
+            costPerRound: 1.35,
+            tasks: makeUniformTasks(85.5, 1.35),
+            created_at: '2026-11-28T10:00:00Z'
+        });
+
+        // Stable model-b with minor repeat variance -> must stay clean
+        const histB = makeRecord({
+            id: 'hb-1',
+            provider: 'steady-hist',
+            model: 'model-b',
+            modelDisplayName: 'Model B',
+            score: 82,
+            costPerRound: 0.5,
+            tasks: makeUniformTasks(82, 0.5),
+            created_at: '2026-11-20T10:00:00Z'
+        });
+        const latestB = makeRecord({
+            id: 'lb-1',
+            provider: 'steady-hist',
+            model: 'model-b',
+            modelDisplayName: 'Model B',
+            score: 80,
+            costPerRound: 0.53,
+            tasks: makeUniformTasks(80, 0.53),
+            created_at: '2026-11-28T10:00:00Z'
+        });
+
+        const dupOfHa1 = makeRecord({
+            id: 'ha-1-dup',
+            run_id: 'run-ha-1',
+            target_id: 'target-ha-1',
+            provider: 'hist-chan',
+            model: 'model-a',
+            modelDisplayName: 'Model A',
+            score: 94,
+            costPerRound: 1.0,
+            tasks: makeUniformTasks(94, 1.0),
+            created_at: '2026-11-20T10:00:00Z'
+        });
+        const otherBankNoise = [1, 2, 3, 4].map(i =>
+            makeRecord({
+                id: `b1-noise-${i}`,
+                bank_version: '1.0',
+                provider: `b1-ch-${i}`,
+                model: `b1-m-${i}`,
+                modelDisplayName: `B1 M${i}`,
+                score: 50,
+                costPerRound: 1.0,
+                tasks: Array.from({ length: 12 }, (_, t) => ({
+                    task_id: `t${t + 1}`,
+                    samples: [0, 1, 0].map((v, r) => ({
+                        round: r + 1,
+                        status: 'completed',
+                        content_score: v,
+                        estimated_cost_usd: (1 / 12) * (r === 1 ? 1.5 : 0.75),
+                        elapsed_seconds: 10
+                    }))
+                }))
+            })
+        );
+
+        const histRes = analyzeAnomalies([latestA, latestB], {
+            historyPool: [...histA, dupOfHa1, latestA, histB, latestB, ...otherBankNoise]
+        });
+        const isolatedRes = analyzeAnomalies([latestA, latestB], {
+            historyPool: [...histA, latestA, histB, latestB]
+        });
+        expect(histRes.errorModel).toEqual(isolatedRes.errorModel);
+        expect(histRes.historyPairs).toBe(2);
+        expect(histRes.groups).toHaveLength(1);
+        expect(histRes.groups[0].providerLabel).toBe('hist-chan');
+        expect(histRes.groups[0].metrics).toEqual({ score: 1, cost: 1, duration: 0 });
+        expect(histRes.groups[0].items[0].refContext).toBe('历史 3 次');
+        expect(histRes.groups[0].items[0].referenceIds).toHaveLength(3);
+        expect(isolatedRes.groups[0].items[0].referenceIds).toEqual(['ha-3', 'ha-2', 'ha-1']);
+
+        // Consistent moderate multi-config score drift against baseline (-4.0, -3.5, -3.0) triggers Stouffer drift item
+        const driftBases = ['d1', 'd2', 'd3'].map(m =>
+            makeRecord({
+                id: `b-${m}`,
+                source: 'baseline',
+                provider: 'official',
+                model: m,
+                modelDisplayName: m.toUpperCase(),
+                score: 96,
+                costPerRound: 1.0,
+                tasks: makeUniformTasks(96, 1.0)
+            })
+        );
+        const driftRuns = [
+            ['d1', 92.0],
+            ['d2', 92.5],
+            ['d3', 93.0]
+        ].map(([m, sc]) =>
+            makeRecord({
+                id: `r-${m}`,
+                provider: 'drift-chan',
+                model: String(m),
+                modelDisplayName: String(m).toUpperCase(),
+                score: Number(sc),
+                costPerRound: 1.02,
+                tasks: makeUniformTasks(Number(sc), 1.02)
+            })
+        );
+        const driftRes = analyzeAnomalies(driftRuns, { baselinePool: [...driftBases, ...driftRuns] });
+        expect(driftRes.groups).toHaveLength(1);
+        const driftItem = driftRes.groups[0].items.find(i => i.metric === 'score');
+        expect(driftItem.method).toBe('baseline_drift');
+        expect(driftItem.recordIds).toEqual(['r-d1', 'r-d2', 'r-d3']);
+        expect(driftItem.searchText).toContain('D1');
+
+        // Mixed up/down variance stays clean
+        const mixedRuns = [
+            ['d1', 92.5],
+            ['d2', 98.5],
+            ['d3', 93.0]
+        ].map(([m, sc]) =>
+            makeRecord({
+                id: `rm-${m}`,
+                provider: 'mixed-chan',
+                model: String(m),
+                modelDisplayName: String(m).toUpperCase(),
+                score: Number(sc),
+                costPerRound: 1.03,
+                tasks: makeUniformTasks(Number(sc), 1.03)
+            })
+        );
+        expect(analyzeAnomalies(mixedRuns, { baselinePool: [...driftBases, ...mixedRuns] }).findings).toHaveLength(0);
     });
 });

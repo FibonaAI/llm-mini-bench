@@ -19,6 +19,7 @@ export interface AssessmentObservation extends Evidence {
             instruction_checks: Record<string, boolean>;
             outcome: string | null;
             elapsed_seconds: number | null;
+            estimated_cost_usd: number | null;
             ended_after_submission: string | null;
         }[];
     }[];
@@ -128,6 +129,7 @@ export function project_assessment_observation(
                     typeof submission?.ended_after_submission === 'string' && submission.ended_after_submission.trim()
                         ? submission.ended_after_submission
                         : null;
+                const sampleAccounting = observation_usage_accounting([sample]);
                 return {
                     round: sample.round ?? null,
                     status: timeout ? 'timeout' : (sample.status ?? null),
@@ -136,6 +138,7 @@ export function project_assessment_observation(
                     instruction_checks: structuredClone(grade.instruction_checks ?? {}),
                     outcome: grade.outcome ?? (timeout ? 'timeout' : null),
                     elapsed_seconds: knownNumber(sample.elapsed_seconds) ? sample.elapsed_seconds : null,
+                    estimated_cost_usd: sampleAccounting.unknown_cost_attempts === 0 ? sampleAccounting.cost_known : null,
                     ended_after_submission
                 };
             })

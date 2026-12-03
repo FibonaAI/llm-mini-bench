@@ -353,6 +353,19 @@ describe('assessment baseline validation', () => {
         expect(firstTaskSamples[0]!.ended_after_submission).toBe('api_failure');
         expect(firstTaskSamples[1]!.ended_after_submission).toBeNull();
         expect(observation.tasks[1]!.samples[0]!.ended_after_submission).toBeNull();
+        expect(firstTaskSamples[0]!.estimated_cost_usd).toBeNull();
+    });
+    test('observation projection records per-sample estimated_cost_usd only when sample usage is complete and priced', () => {
+        const run = completeRun();
+        for (const sample of run.samples) sample.estimated_uncached_cost_usd = 0.01;
+        run.samples[0].usage_incomplete = true;
+        delete run.samples[1].estimated_uncached_cost_usd;
+        const observation = assessment_observations([], [run])[0]!;
+        const firstTaskSamples = observation.tasks[0]!.samples;
+        expect(firstTaskSamples[0]!.estimated_cost_usd).toBeNull();
+        expect(firstTaskSamples[1]!.estimated_cost_usd).toBe(0.01);
+        expect(observation.tasks[1]!.samples[0]!.estimated_cost_usd).toBeNull();
+        expect(observation.tasks[2]!.samples[0]!.estimated_cost_usd).toBe(0.01);
     });
     test('loader skips obsolete invalid tampered files and deduplicates', () => {
         const run = completeRun(),
