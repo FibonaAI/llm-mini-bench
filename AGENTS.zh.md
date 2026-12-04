@@ -50,6 +50,7 @@ TypeScript 在 Bun 上实现评测引擎和 HTTP 服务，原生浏览器 JavaSc
 | `benchmark/backend/mini_bench.ts`、`benchmark/src/bench_http_body.ts` | HTTP／认证／服务组合及独立的限长响应体读取；模型目录缓存属于适配器 |
 | `benchmark/web/app-context.js` | 共用前端状态、服务依赖与事件约定；兼容 getter 引用同一份状态 |
 | `benchmark/web/bench.js`、`task-submission.js`、`task-history-view.js`、`runs.js` | 分别负责任务协调与轮询、提交与重试、内联历史与详情、精确目标选择 |
+| `benchmark/web/target-history.js` | 任务选择器的只读目标历史，按当前题库内精确的 `route_id` + `thinking` 归档（基线标记、最近结果、运行次数） |
 | `benchmark/web/analysis.js`、`analysis-model.js` | 分析协调与按轴缓存的指标派生；呈现和历史归属变化不重新扫描逐题样本 |
 | `benchmark/web/account-mask.js` | 仅用于展示与截图的账号／邮箱打码，覆盖 DOM 文本、悬浮提示、无障碍标签及 SVG 标注，不改动底层记录身份 |
 | `benchmark/web/` | 分析图与共用的跨渠道统一搜索选择器，支持渠道／模型／思考筛选，统一使用 `/api/bench/`；保留逐题详情，不设独立题库页 |

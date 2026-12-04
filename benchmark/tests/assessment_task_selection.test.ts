@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { remoteRouteNamespace } from '../web/data-adapter.js';
 import { sortThinkingEfforts, thinkingLabel } from '../web/data-picker.js';
+import * as targetHistory from '../web/target-history.js';
 
 class TestNode {
     constructor(value = '') {
@@ -158,6 +159,7 @@ function fixture() {
         crypto,
         Uint8Array,
         remoteRouteNamespace,
+        ...targetHistory,
         selectionKey: key,
         sortThinkingEfforts,
         thinkingLabel,
@@ -219,6 +221,53 @@ test('catalog load defaults to no paid targets and no cross-product selection', 
     expect(f.calls.filter(c => c.options?.method === 'POST')).toHaveLength(0);
     f.mini.runState.setTaskSelection([]);
     await f.element('start-run').emit('click');
+    expect(f.calls.filter(c => c.options?.method === 'POST')).toHaveLength(0);
+});
+test('selected targets show exact same-bank run history and baseline without sending requests', async () => {
+    const f = fixture();
+    const historyTarget = { id: 'target-1', route_id: 'route-a', thinking: 'high', model: 'Luna' };
+    f.setHistory(
+        [],
+        [
+            {
+                id: 'run-old',
+                bank_version: '1.0',
+                status: 'completed',
+                created_at: '2026-11-01T10:00:00Z',
+                targets: [historyTarget],
+                sample_status_counts: { completed: 42 },
+                baseline_targets: [{ target_id: 'target-1', baseline_eligible: true, baseline_id: 'b'.repeat(64) }]
+            },
+            {
+                id: 'run-new',
+                bank_version: '1.0',
+                status: 'completed',
+                created_at: '2026-11-20T10:00:00Z',
+                targets: [historyTarget],
+                sample_status_counts: { completed: 40, timeout: 2 }
+            },
+            {
+                id: 'run-other-bank',
+                bank_version: '2.0',
+                status: 'failed',
+                created_at: '2026-11-30T10:00:00Z',
+                targets: [historyTarget]
+            }
+        ]
+    );
+    await f.load();
+    const leaves = f.mini.runState.leaves;
+    f.mini.runState.setTaskSelection([
+        f.key(leaves.find(r => r.routeId === 'route-a' && r.think === 'high')),
+        f.key(leaves.find(r => r.routeId === 'route-a' && r.think === 'low'))
+    ]);
+    const html = f.element('run-selected-targets').innerHTML;
+    expect(html).toContain('data-history-run-id="run-new"');
+    expect(html).toContain('有基线');
+    expect(html).toContain('2 超时');
+    expect(html).toContain('共 2 次');
+    expect(html).not.toContain('run-other-bank');
+    expect(html).toContain('题库 1.0未运行过');
     expect(f.calls.filter(c => c.options?.method === 'POST')).toHaveLength(0);
 });
 test('long route and Thinking identities retain exact payload with short deterministic local IDs', async () => {

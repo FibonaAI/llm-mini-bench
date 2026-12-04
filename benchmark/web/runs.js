@@ -1,10 +1,42 @@
 import { createDataPicker, selectionKey, thinkingLabel } from './data-picker.js';
 import { routePickerLeaves } from './data-adapter.js';
+import { buildTargetHistoryIndex, describeTargetHistory, mergeTargetHistory, targetHistoryKey } from './target-history.js';
 
 /** Initialize exact target selection with the shared app context; no import-time DOM writes. */
 export function createTaskTargets(app) {
-  const { byId: element, escapeHtml, notify } = app.services;
+  const { byId: element, escapeHtml, notify, formatDate } = app.services;
   let picker;
+  let historyCache = { runs: null, version: null, index: new Map() };
+
+  /** Exact (route, Thinking) history for the active bank; recomputed only when runs or bank change. */
+  function historyIndex() {
+    const runs = app.runHistory ?? [];
+    const version = app.bank?.version ?? null;
+    if (historyCache.runs !== runs || historyCache.version !== version)
+      historyCache = { runs, version, index: buildTargetHistoryIndex(runs, version) };
+    return historyCache.index;
+  }
+  /** Describe one or more exact leaves; null when none has been run in this bank. */
+  function leafHistory(leaves) {
+    const index = historyIndex();
+    const merged = mergeTargetHistory(leaves.map(leaf => (leaf.routeId ? index.get(targetHistoryKey(leaf.routeId, leaf.think)) : null)));
+    const info = describeTargetHistory(merged, { bankVersion: app.bank?.version, formatDate });
+    return { merged, info };
+  }
+  function describePickerLeaves(leaves) {
+    const { merged, info } = leafHistory(leaves);
+    if (!merged) return null;
+    const lastLabel = merged.last ? `上次${merged.last.label}` : '';
+    return { ...info, srText: [info.baseline ? '有基线' : '', lastLabel].filter(Boolean).join('，') };
+  }
+  function renderTargetHistory(leaf) {
+    const { info } = leafHistory([leaf]);
+    const marks = `${info.baseline ? '<i class="task-baseline-sq is-legend" aria-hidden="true"></i>' : ''}${info.tone ? `<i class="task-dot is-${escapeHtml(info.tone)}" aria-hidden="true"></i>` : ''}`;
+    const text = `${info.baseline ? '有基线 · ' : ''}${info.short}`;
+    return info.lastRunId
+      ? `<button type="button" class="selected-target-history" data-history-run-id="${escapeHtml(info.lastRunId)}" title="${escapeHtml(`${info.title}\n点击查看上次运行`)}">${marks}<span>${escapeHtml(text)}</span></button>`
+      : `<span class="selected-target-history is-empty" title="${escapeHtml(info.title)}">${escapeHtml(text)}</span>`;
+  }
 
   /** Resolve only selected advertised route/Thinking leaves; never form a cross product. */
   function getSelectedTargets() {
@@ -48,7 +80,7 @@ export function createTaskTargets(app) {
             const disabledTag = isDisabled
               ? '<small class="selected-target-off" title="Magpie 中已关闭（仅单次固定发送，不影响常规路由与休息状态）">已关闭</small>'
               : '';
-            return `<div class="selected-target"><div class="selected-target-info"><strong>${escapeHtml(leaf.modelDisplayName || leaf.model)}</strong><span title="${escapeHtml(fullMeta)}">${escapeHtml(provider)} / ${escapeHtml(account)} · ${escapeHtml(thinkingLabel(leaf.think))}</span>${disabledTag}</div><button class="selected-target-remove" type="button" data-remove-target-key="${escapeHtml(key)}" aria-label="移除 ${escapeHtml(leaf.modelDisplayName || leaf.model)} (${escapeHtml(account)})">×</button></div>`;
+            return `<div class="selected-target"><div class="selected-target-info"><strong>${escapeHtml(leaf.modelDisplayName || leaf.model)}</strong><span title="${escapeHtml(fullMeta)}">${escapeHtml(provider)} / ${escapeHtml(account)} · ${escapeHtml(thinkingLabel(leaf.think))}</span>${disabledTag}${renderTargetHistory(leaf)}</div><button class="selected-target-remove" type="button" data-remove-target-key="${escapeHtml(key)}" aria-label="移除 ${escapeHtml(leaf.modelDisplayName || leaf.model)} (${escapeHtml(account)})">×</button></div>`;
           })
           .join('')
       : '<p class="empty">尚未选择目标。在上方目标选择器中按渠道、账号与思考档位勾选，或跨渠道搜索。</p>';
@@ -107,6 +139,7 @@ export function createTaskTargets(app) {
       selectedKeys: app.targets.selectedKeys,
       mode: 'tasks',
       inline: true,
+      describeLeaves: describePickerLeaves,
       onChange: keys => applyTaskSelection(keys, { syncPicker: false, resetEmptyFilters: false })
     });
     renderSelection();
@@ -114,6 +147,11 @@ export function createTaskTargets(app) {
   }
 
   element('run-selected-targets').addEventListener?.('click', event => {
+    const historyBtn = event.target?.closest?.('[data-history-run-id]');
+    if (historyBtn) {
+      app.emit('mini-bench:select-run', historyBtn.dataset.historyRunId);
+      return;
+    }
     const removeBtn = event.target?.closest?.('[data-remove-target-key]');
     if (!removeBtn) return;
     const targetKey = removeBtn.dataset.removeTargetKey;
@@ -129,7 +167,12 @@ export function createTaskTargets(app) {
   app.on('mini-bench:select-targets', event => {
     if (Array.isArray(event.detail?.keys)) setTaskSelection(event.detail.keys, true);
   });
-  app.on('mini-bench:banks-changed', updateEstimate);
+  const refreshHistoryAnnotations = () => {
+    picker?.refreshAnnotations?.();
+    renderSelection();
+  };
+  app.on('mini-bench:banks-changed', refreshHistoryAnnotations);
+  app.on('mini-bench:run-history-changed', refreshHistoryAnnotations);
   app.bindTargetActions({ getSelectedTargets, setTaskSelection, setTaskRoutes });
   setTaskRoutes([]);
   return { getSelectedTargets, setTaskSelection, setTaskRoutes };

@@ -50,6 +50,7 @@ TypeScript implements the assessment engine and HTTP service on Bun; plain brows
 | `benchmark/backend/mini_bench.ts`, `benchmark/src/bench_http_body.ts` | HTTP/authentication/service composition and an independent bounded-body reader; adapter owns model catalog caching |
 | `benchmark/web/app-context.js` | Shared frontend state, service dependencies and event contracts; compatibility getters reference the same state |
 | `benchmark/web/bench.js`, `task-submission.js`, `task-history-view.js`, `runs.js` | Task coordination and polling, submission/retry, inline history/details, and exact target selection respectively |
+| `benchmark/web/target-history.js` | Read-only per-target history for the task picker, keyed by exact `route_id` + `thinking` within the active bank (baseline marker, latest outcome, run count) |
 | `benchmark/web/analysis.js`, `analysis-model.js` | Analysis coordination and cached axis-specific metric derivation; presentation and history membership changes do not rescan task samples |
 | `benchmark/web/account-mask.js` | Presentation-only account/email masking across DOM text, tooltips, ARIA labels, and SVG annotations without mutating recorded identities |
 | `benchmark/web/` | Analysis chart and shared cross-channel search picker with channel/model/Thinking filters, using `/api/bench/`; task details remain available without a separate bank page |
