@@ -331,7 +331,8 @@ export function createDataPicker(
       marks.setAttribute('aria-hidden', 'true');
       if (info.baseline) marks.append(element('i', 'task-baseline-sq dp-hist-base'));
       if (info.tone) marks.append(element('i', `task-dot is-${info.tone} dp-hist-dot`));
-      opt.append(marks);
+      // Lead with the marks, matching the selected-target line and task-history run pills.
+      opt.prepend(marks);
       opt.dataset.history = info.baseline ? 'baseline' : 'run';
     }
     if (info.srText) opt.append(element('span', 'visually-hidden', `，${info.srText}`));

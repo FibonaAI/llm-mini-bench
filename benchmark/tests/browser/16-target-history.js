@@ -17,6 +17,7 @@
   await historyChip('high').waitFor({state:'visible'});
   require(await historyChip('high').getAttribute('data-history')==='baseline','Exact route/Thinking with a baseline must show the baseline marker');
   require(await historyChip('high').locator('.dp-hist-dot.is-timeout').count()===1,'Last run with timeouts must use the timeout mark');
+  require(await historyChip('high').evaluate(node=>node.firstElementChild?.classList.contains('dp-hist-marks')&&node.firstChild===node.firstElementChild),'History marks must lead the Thinking label');
   require((await historyChip('high').getAttribute('title')).includes('上次运行'),'History tooltip missing last run');
   require(await historyChip('low').getAttribute('data-history')===null,'Never-run Thinking level must stay unmarked');
   require(await historyChip('medium').getAttribute('data-history')===null,'Other-bank history leaked into the active bank picker');
