@@ -201,6 +201,7 @@ import { createTaskSubmission } from './task-submission.js';
           if (!Array.isArray(runs.runs)) throw new Error('任务或运行记录格式无效');
           state.runs = runs.runs;
           state.runsEtag = typeof runs.etag === 'string' ? runs.etag : null;
+          app.setRunHistory?.(state.runs);
         }
         if (!tasksUnchanged || !runsUnchanged) {
           app.setRecordedBankVersions?.(

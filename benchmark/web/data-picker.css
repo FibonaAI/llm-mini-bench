@@ -859,6 +859,35 @@
   border-color: var(--accent);
   border-style: dashed;
 }
+/* Read-only run history markers (task picker only): baseline square, then last-run status mark. */
+.dp-popup .dp-think[data-history] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dp-hist-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.dp-hist-base {
+  color: var(--status-baseline);
+}
+.dp-header:has(.dp-hist-legend) {
+  justify-content: flex-start;
+}
+.dp-hist-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.dp-hist-legend .dp-hist-dot {
+  margin-left: 6px;
+}
 
 .dp-empty {
   padding: 28px 16px;

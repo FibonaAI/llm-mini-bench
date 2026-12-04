@@ -34,6 +34,7 @@
  *   'mini-bench:targets-changed': undefined, // Selection/catalog changed.
  *   'mini-bench:routes-changed': undefined, // Catalog changed; not historical identity.
  *   'mini-bench:history-changed': undefined, // Run-to-task membership refreshed.
+ *   'mini-bench:run-history-changed': undefined, // Recorded run summaries refreshed (read-only).
  *   'mini-bench:recorded-banks-changed': {source: string, versions: string[]}, // Recorded bank versions refreshed.
  *   'mini-bench:observations-changed': undefined, // Persisted observations need reloading.
  *   'mini-bench:refresh': undefined, // Explicit user refresh.
@@ -52,6 +53,7 @@ export function createAppContext(services, eventTarget) {
   let bank = null;
   let targets = Object.freeze({ routes: Object.freeze([]), leaves: Object.freeze([]), selectedKeys: Object.freeze([]) });
   let runTaskIds = new Map();
+  let runHistory = Object.freeze([]);
   const recordedBankSources = new Map();
   let recordedBankVersions = new Set();
   let targetActions = null;
@@ -83,6 +85,15 @@ export function createAppContext(services, eventTarget) {
       return new Set(recordedBankVersions);
     },
     getTaskId: runId => runTaskIds.get(runId),
+    /** Latest recorded run summaries; presentation-only consumers must not mutate them. */
+    get runHistory() {
+      return runHistory;
+    },
+    /** Replace recorded run summaries after a changed history refresh. */
+    setRunHistory(runs) {
+      runHistory = Object.freeze(Array.isArray(runs) ? [...runs] : []);
+      emit('mini-bench:run-history-changed');
+    },
     /** Presentation-only account masking state; never mutates recorded identities. */
     setMaskAccounts(value) {
       const next = Boolean(value);

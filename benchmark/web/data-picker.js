@@ -204,7 +204,15 @@ function buildChannels(leaves) {
 let pickerSequence = 0;
 
 /** Shared cross-channel search and orthogonal channel/account/thinking target selector. */
-export function createDataPicker(container, { records, selectedKeys, mode = 'analysis', inline = false, onChange = _keys => {} }) {
+/**
+ * @param {Object} options
+ * @param {(leaves: Object[]) => ({tone: string|null, baseline: boolean, title: string, srText?: string}|null)} [options.describeLeaves]
+ *   Optional read-only history annotation for one Thinking chip's exact leaves; never affects selection.
+ */
+export function createDataPicker(
+  container,
+  { records, selectedKeys, mode = 'analysis', inline = false, onChange = _keys => {}, describeLeaves = null }
+) {
   const leaves = [...new Map(records.map(record => [selectionKey(record), { ...record }])).entries()].map(([key, record]) => ({
     ...record,
     key
@@ -303,6 +311,32 @@ export function createDataPicker(container, { records, selectedKeys, mode = 'ana
 
   const header = element('div', 'dp-header');
   header.append(element('strong', 'dp-title', title), element('span', 'dp-hint', '同渠道按 账号 × 思考 组合，跨渠道搜索保留已选'));
+  if (describeLeaves) {
+    const legend = element('span', 'dp-hist-legend');
+    const baseSq = element('i', 'task-baseline-sq dp-hist-base');
+    baseSq.setAttribute('aria-hidden', 'true');
+    const runDot = element('i', 'task-dot is-completed dp-hist-dot');
+    runDot.setAttribute('aria-hidden', 'true');
+    legend.append(baseSq, element('span', '', '有基线'), runDot, element('span', '', '上次结果 · 悬停看详情'));
+    header.append(legend);
+  }
+
+  /** Add history markers to one Thinking chip; presentation only. */
+  function decorateThink(opt, chipLeaves) {
+    if (!describeLeaves || !chipLeaves.length) return;
+    const info = describeLeaves(chipLeaves);
+    if (!info) return;
+    if (info.tone || info.baseline) {
+      const marks = element('span', 'dp-hist-marks');
+      marks.setAttribute('aria-hidden', 'true');
+      if (info.baseline) marks.append(element('i', 'task-baseline-sq dp-hist-base'));
+      if (info.tone) marks.append(element('i', `task-dot is-${info.tone} dp-hist-dot`));
+      opt.append(marks);
+      opt.dataset.history = info.baseline ? 'baseline' : 'run';
+    }
+    if (info.srText) opt.append(element('span', 'visually-hidden', `，${info.srText}`));
+    if (!opt.title) opt.title = info.title;
+  }
 
   const toolbar = element('div', 'dp-toolbar');
   const searchWrap = element('div', 'dp-search-wrap');
@@ -981,6 +1015,7 @@ export function createDataPicker(container, { records, selectedKeys, mode = 'ana
           opt.disabled = true;
           opt.title = '当前已选账号不支持此模型';
         }
+        decorateThink(opt, matchingLeaves);
         thinkWrap.append(opt);
       }
 
@@ -1111,6 +1146,7 @@ export function createDataPicker(container, { records, selectedKeys, mode = 'ana
         opt.dataset.model = leaf.model;
         opt.dataset.focusId = `search-leaf:${leaf.key}`;
         opt.setAttribute('aria-pressed', String(selected.has(leaf.key)));
+        decorateThink(opt, [leaf]);
         thinkWrap.append(opt);
       }
       row.append(check, route, modelCol, thinkWrap);
@@ -1306,6 +1342,10 @@ export function createDataPicker(container, { records, selectedKeys, mode = 'ana
       render();
     },
     resetFilters: clearFilters,
+    /** Re-render read-only annotations (e.g. history refresh) without touching selection or filters. */
+    refreshAnnotations() {
+      if (!destroyed) render();
+    },
     show,
     hide,
     destroy() {
