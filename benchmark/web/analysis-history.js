@@ -1,3 +1,5 @@
+import { modelFilterIdentity } from './data-picker.js';
+
 function recordTimestamp(record) {
   const value = record.created_at;
   return typeof value === 'string' && value.trim() ? Date.parse(value) : NaN;
@@ -12,6 +14,8 @@ function historyGroupKey(record) {
     record.providerId,
     record.accountId,
     record.model,
+    // A provider can reuse a request ID across versions. Match the recorded name as the model filter does.
+    modelFilterIdentity(record),
     record.think
   ]);
 }
