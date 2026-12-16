@@ -142,7 +142,7 @@ function renderHistoryPicker() {
   element('analysis-history-picker').hidden = state.dataMode !== 'selected';
   element('analysis-data-hint').textContent =
     state.dataMode === 'latest'
-      ? '同渠道、账号、模型和 Thinking 仅显示最新；未完成不回退。基线单独选取，时间未知的记录保留。'
+      ? '按渠道、账号、模型 ID、评测时的显示名和 Thinking 分组，每组仅显示最新记录；未完成不回退。基线单独选取，时间未知的记录保留。'
       : state.dataMode === 'all'
         ? '显示全部评测记录（含最新），可按本地日期缩小范围。'
         : '勾选要对照的评测记录；筛选与日期范围同时生效。';

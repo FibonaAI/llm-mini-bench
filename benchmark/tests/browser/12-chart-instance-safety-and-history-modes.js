@@ -40,6 +40,17 @@
   require(await page.locator('.score-cost-point').count()===0,'Latest mode silently fell back to an older successful result');
   await page.locator('#analysis-excluded-count').click();require(await page.locator('#analysis-excluded [data-inspect-observation="latest-failed"]').count()===1,'Latest failure is not discoverable');
   await page.locator('#close-analysis-excluded').click();await page.locator('#analysis-reset').click();
+  await page.setViewportSize({width:1200,height:900});
+  observations.splice(0,observations.length,
+    {...peer,id:'flash-1017',run_id:'run-1017',model_display_name:'Flash 1017',created_at:'2026-11-27T00:00:00Z'},
+    {...peer,id:'flash-1214',run_id:'run-1214',model_display_name:'Flash 1214',created_at:'2026-12-15T00:00:00Z',estimated_cost_usd:.18});
+  await refresh();await point('flash-1214').waitFor();
+  require(await point('flash-1017').count()===1,'Latest hid an earlier version sharing the same request ID');
+  await openFacet('model');await facetChoice('model','flash-1214').check();await chooseData('all');
+  require(await point('flash-1017').count()===0&&await point('flash-1214').count()===1,'All history must respect the selected version');
+  await openFacet('model');await facetChoice('model','flash-1017').check();
+  require(await point('flash-1017').count()===1&&await point('flash-1214').count()===1,'Selecting both versions must restore both points');
+  await page.locator('#analysis-reset').click();
   const historyRows=[
     ['A1-low','A1','low',3,.0055,.55],['A1-medium','A1','medium',3,.0128,.75],['A1-high','A1','high',3,.0299,.82],
     ['A2-low','A2','low',10,.0066,.63],['A3-high','A3','high',17,.0379,.87]

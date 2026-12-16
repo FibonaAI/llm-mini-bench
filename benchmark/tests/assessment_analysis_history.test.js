@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
-import { selectAnalysisHistoryRecords } from '../web/analysis-history.js';
+import { buildAnalysisHistoryStates, selectAnalysisHistoryRecords } from '../web/analysis-history.js';
+import { observationPickerRecords } from '../web/data-adapter.js';
+import { recordMatchesSearch } from '../web/data-picker.js';
 
 const record = (id, created_at, fields = {}) => ({
     id,
@@ -40,10 +42,28 @@ test('latest keeps recorded channel/account/model/Thinking, bank scope and sourc
     ];
     const records = [old, ...dimensions.map((fields, index) => record(`different-${index}`, '2026-11-02T00:00:00Z', fields))];
     expect(selectAnalysisHistoryRecords(records)).toHaveLength(records.length);
-    // Coloring and display names do not change identity.
-    expect(ids(selectAnalysisHistoryRecords([old, record('new', '2026-11-02T00:00:00Z', { modelDisplayName: 'Friendly name' })]))).toEqual([
-        'new'
+});
+
+test('latest keeps recorded model versions separate when a provider reuses a request ID', () => {
+    const target = { provider_id: 'channel', model: 'channel/flash', thinking: 'high' };
+    const rows = observationPickerRecords([
+        record('old', '2026-11-27T00:00:00Z', { ...target, model_display_name: 'Flash 1017', status: 'completed' }),
+        record('first', '2026-12-14T00:00:00Z', { ...target, model_display_name: 'Flash 1214', status: 'completed' }),
+        record('retry', '2026-12-15T00:00:00Z', { ...target, model_display_name: 'flash-1214', status: 'running' })
     ]);
+    const latest = selectAnalysisHistoryRecords(rows);
+    expect(ids(latest)).toEqual(['old', 'retry']);
+    expect(ids(latest.filter(row => recordMatchesSearch(row, '1017')))).toEqual(['old']);
+    expect([...buildAnalysisHistoryStates(rows).values()]).toEqual(['latest', 'historical', 'latest']);
+});
+
+test('latest falls back to the request ID for missing names and never merges distinct IDs with the same name', () => {
+    const rows = [
+        record('unnamed', '2026-11-01T00:00:00Z'),
+        record('named', '2026-11-02T00:00:00Z', { modelDisplayName: 'model' }),
+        record('other', '2026-11-03T00:00:00Z', { model: 'another', modelDisplayName: 'model' })
+    ];
+    expect(ids(selectAnalysisHistoryRecords(rows))).toEqual(['named', 'other']);
 });
 
 test('unknown timestamps remain unknown and ties resolve consistently without mutating records', () => {
